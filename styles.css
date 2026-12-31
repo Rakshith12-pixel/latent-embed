@@ -48,7 +48,6 @@ h1 {
 }
 
 .byline { margin-top: 15px; font-weight: 650; font-size: .88rem; }
-.research-status { margin-top: 14px; color: var(--green); font-size: .9rem; }
 .dek { max-width: 785px; margin-top: 14px; color: var(--muted); font-size: clamp(1.07rem, 2vw, 1.22rem); }
 .dek strong { color: var(--ink); }
 
