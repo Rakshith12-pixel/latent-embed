@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="author" content="Rakshith Rao">
+  <meta name="description" content="Latent-Embed compresses OLMo 2's input embeddings 4× with a shared linear decoder. An experiment in model size, perplexity, and what changes when the output head is tied.">
+  <meta name="theme-color" content="#e5f5e8">
+  <meta property="og:title" content="Latent-Embed — How small can a token embedding get?">
+  <meta property="og:description" content="I removed 153 million parameters from OLMo 2. Here's what the smaller model kept, and where it struggled.">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://rakshith12-pixel.github.io/latent-embed/">
+  <link rel="canonical" href="https://rakshith12-pixel.github.io/latent-embed/">
+  <link rel="stylesheet" href="styles.css">
+  <title>Latent-Embed — How small can a token embedding get? | Rakshith Rao</title>
+</head>
+<body id="top">
+  <div class="shell">
+    <header class="masthead">
+      <a class="brand" href="https://rakshith12-pixel.github.io/gpt2-without-backprop/">Experiments in machine learning</a>
+      <nav aria-label="Article sections">
+        <a href="#method">Method</a>
+        <a href="#olmo">OLMo 2</a>
+        <a href="#gpt2">GPT-2</a>
+        <a href="#qwen">Qwen3</a>
+        <a href="#next">Next steps</a>
+      </nav>
+    </header>
+
+    <main>
+      <article>
+        <header class="intro">
+          <h1>Latent-Embed — How small can a token embedding get?</h1>
+          <p class="byline">Rakshith Rao</p>
+          <p class="dek">I replaced the input embedding table in OLMo 2 with one a quarter as wide. The model lost <strong>153 million parameters</strong> and retained <strong>88.5% of its original PIQA accuracy</strong>. Its text got more repetitive, which turned out to be one of the most revealing parts of the experiment.</p>
+        </header>
+
+        <dl class="headline-results" aria-label="OLMo 2 experiment at a glance">
+          <div><dt>Input embedding width</dt><dd>2,048 <span>→</span> 512</dd></div>
+          <div><dt>Standalone FP32 weights</dt><dd>5.94 <span>→</span> 5.33 GB</dd></div>
+          <div><dt>Zero-shot PIQA</dt><dd>76.12% <span>→</span> 67.36%</dd></div>
+        </dl>
+
+        <div class="prose">
+          <section id="method" aria-labelledby="method-title">
+            <h2 id="method-title">A smaller lookup, the same transformer width</h2>
+            <p>A language model starts with a lookup. Each token ID picks a row from a table with one row per vocabulary entry. OLMo 2 uses 100,352 rows, each 2,048 numbers wide. I wanted to see how much of that table I could remove if the model could learn to recover what it needed from a shorter code.</p>
+            <p>For an original table of size <var>V</var> × <var>D</var>, I learn a table of size <var>V</var> × <var>r</var> and one shared, bias-free linear decoder from <var>r</var> back to <var>D</var>. Every token still has its own row. The transformer still receives a full-width vector.</p>
+            <ol class="pipeline" aria-label="Input embedding path">
+              <li><strong>Token ID</strong><span>Pick one row</span></li>
+              <li><strong>Latent table</strong><span>512 numbers</span></li>
+              <li><strong>Linear decoder</strong><span>Expand to 2,048</span></li>
+              <li><strong>Transformer</strong><span>Frozen backbone</span></li>
+            </ol>
+            <p>I initialize each code with the means of contiguous groups from the original row. For OLMo 2 those groups contain four numbers each. The decoder starts by copying each mean into its four original positions. From there, both the codes and the decoder can learn freely.</p>
+            <p>The original checkpoint acts as the teacher. On WikiText-2, I run the same token sequences through the original and compressed models, then minimize <span class="formula">KL(<var>p</var><sub>teacher</sub> ∥ <var>p</var><sub>student</sub>)</span> over their full next-token distributions. The backbone stays frozen, and in the input-only runs the output head stays frozen too. I select checkpoints by validation KL and measure perplexity on the held-out test split.</p>
+          </section>
+
+          <section id="olmo" aria-labelledby="olmo-title">
+            <h2 id="olmo-title">OLMo 2 shed 153 million parameters</h2>
+            <p><strong>OLMo 2 1B is untied.</strong> Its input table and output head are stored separately. That let me replace a 205.5-million-parameter input table with 52.4 million parameters of codes and decoder. The total fell from 1,484,916,736 to 1,331,824,640 parameters, a 10.31% reduction. I checked that the standalone export had dropped the dense input table and that all 178 frozen tensors still matched the original checkpoint byte for byte. <a href="https://huggingface.co/allenai/OLMo-2-0425-1B">OLMo 2 model card</a>.</p>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="OLMo 2 results">
+              <table>
+                <thead><tr><th scope="col">Metric</th><th scope="col">Original</th><th scope="col">4× input-only</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">Input width</th><td>2,048</td><td>512</td></tr>
+                  <tr><th scope="row">Total parameters</th><td>1,484,916,736</td><td>1,331,824,640</td></tr>
+                  <tr><th scope="row">FP32 weight files</th><td>5.94 GB</td><td>5.33 GB</td></tr>
+                  <tr><th scope="row">WikiText-2 test perplexity ↓</th><td>18.73</td><td>24.05</td></tr>
+                  <tr><th scope="row">Zero-shot PIQA accuracy ↑</th><td>76.12%</td><td>67.36%</td></tr>
+                  <tr><th scope="row">Repeated 4-grams ↓</th><td>5.5%</td><td>29.6%</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>The run went to 50,000 updates and step 49,400 had the lowest validation KL. Most of the improvement arrived early. Held-out perplexity was 30.74 after 800 steps, 24.40 at the 15,000-step budget, and 24.12 at 30,000. It rounded to 24.05 at both 45,000 and 50,000.</p>
+            <p>Both models answered the same 1,838 zero-shot PIQA questions under identical settings. The original got 1,399 right, and the compressed model got 1,238. On the same ten greedy continuation prompts, with up to 48 new tokens each, repetition rose on nine of the ten. A model can keep much of its multiple-choice accuracy and still feel quite different when you let it write. <a href="https://yonatanbisk.com/piqa/">PIQA benchmark</a>.</p>
+          </section>
+
+          <section id="gpt2" aria-labelledby="gpt2-title">
+            <h2 id="gpt2-title">GPT-2 Small shows where width starts to matter</h2>
+            <p>Before OLMo 2, I started with GPT-2 Small. GPT-2 shares one weight matrix between the input lookup and the output head. At 2× compression, factoring both paths took WikiText-2 perplexity from 58.33 to 63.24. I kept the learned input factors fixed and put the original head back. Perplexity dropped to 59.35, and repeated 4-grams dropped from 46.0% to 41.3%. Training the input-only version from the start brought those numbers to 59.21 and 38.9%.</p>
+            <p>That gave me a setup for measuring input width on its own. I swept 2×, 4×, 8× and roughly 10× compression. Each run got the same first 15,000 steps. I then gave the narrower variants more steps to see how much of the gap additional KL training could recover.</p>
+
+            <figure class="sweep" id="sweep-chart">
+              <div class="chart">
+                <div class="chart-header">
+                  <strong>GPT-2 Small perplexity by compression ratio</strong>
+                  <span>WikiText-2 test · lower is better</span>
+                </div>
+                <ul class="legend" aria-label="Chart legend">
+                  <li><i class="swatch matched"></i>15,000 steps</li>
+                  <li><i class="swatch scaled"></i>Scaled training budget</li>
+                  <li><i class="swatch base"></i>Original at 58.33</li>
+                </ul>
+                <div class="plot" role="img" aria-label="Perplexity at 15,000 steps and the scaled budget. At 2×, both budgets are 15,000 steps and the score is 59.21. At 4×, 61.33 and 60.87. At 8×, 67.26 and 65.04. At approximately 10×, 71.07 and 67.40. The original was 58.33.">
+                  <div class="plot-row">
+                    <div class="row-label">2× <small>384 dim</small></div>
+                    <div class="tracks">
+                      <div class="track matched" style="--end:7.56%"><span>59.21</span></div>
+                      <div class="track scaled" style="--end:7.56%"><span>59.21</span></div>
+                    </div>
+                  </div>
+                  <div class="plot-row">
+                    <div class="row-label">4× <small>192 dim</small></div>
+                    <div class="tracks">
+                      <div class="track matched" style="--end:20.81%"><span>61.33</span></div>
+                      <div class="track scaled" style="--end:17.94%"><span>60.87</span></div>
+                    </div>
+                  </div>
+                  <div class="plot-row">
+                    <div class="row-label">8× <small>96 dim</small></div>
+                    <div class="tracks">
+                      <div class="track matched" style="--end:57.88%"><span>67.26</span></div>
+                      <div class="track scaled" style="--end:44.00%"><span>65.04</span></div>
+                    </div>
+                  </div>
+                  <div class="plot-row">
+                    <div class="row-label">≈10× <small>77 dim</small></div>
+                    <div class="tracks">
+                      <div class="track matched" style="--end:81.69%"><span>71.07</span></div>
+                      <div class="track scaled" style="--end:58.75%"><span>67.40</span></div>
+                    </div>
+                  </div>
+                  <div class="axis" aria-hidden="true"><span>58</span><span>62</span><span>66</span><span>70</span><span>74</span></div>
+                </div>
+              </div>
+              <figcaption>The bars show the increase over the original model’s 58.33 perplexity. Labels show absolute perplexity. The scaled budgets were 15k, 30k, 60k and 75k steps respectively.</figcaption>
+            </figure>
+
+            <div class="table-wrap" tabindex="0" role="region" aria-label="GPT-2 compression sweep results">
+              <table>
+                <thead><tr><th scope="col">Width</th><th scope="col">Ratio</th><th scope="col">PPL at 15k</th><th scope="col">Scaled steps</th><th scope="col">Scaled PPL</th><th scope="col" aria-label="Repeated 4-grams at the scaled budget">Repeat 4-grams</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">768</th><td>Original</td><td>58.33</td><td>—</td><td>58.33</td><td>39.6%</td></tr>
+                  <tr><th scope="row">384</th><td>2×</td><td>59.21</td><td>15,000</td><td>59.21</td><td>38.9%</td></tr>
+                  <tr><th scope="row">192</th><td>4×</td><td>61.33</td><td>30,000</td><td>60.87</td><td>43.8%</td></tr>
+                  <tr><th scope="row">96</th><td>8×</td><td>67.26</td><td>60,000</td><td>65.04</td><td>42.4%</td></tr>
+                  <tr><th scope="row">77</th><td>9.97×</td><td>71.07</td><td>75,000</td><td>67.40</td><td>49.1%</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>More training helped most at the narrowest width. At 77 dimensions it recovered 3.67 points of perplexity, with a noticeable gap to the 384-dimensional version. There’s also a catch with the parameter count. Keeping GPT-2’s exact output head keeps the dense shared matrix in the checkpoint. Adding input factors on top of it grows the whole model.</p>
+          </section>
+
+          <section id="qwen" aria-labelledby="qwen-title">
+            <h2 id="qwen-title">Qwen3 put the output head inside the bottleneck</h2>
+            <p>On Qwen3-0.6B, I tried to get a genuine size reduction from a tied model. I removed its shared dense matrix and used one set of width-256 factors for both lookup and vocabulary scoring. The run used the same KL objective with a frozen backbone for 30,000 steps. Total parameters fell from 596.0 million to 479.6 million, a 19.53% reduction. <a href="https://huggingface.co/Qwen/Qwen3-0.6B/blob/c1899de289a04d12100db370d81485cdf75e47ca/config.json">Qwen3 checkpoint configuration</a>.</p>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="Qwen3 shared compression results">
+              <table>
+                <thead><tr><th scope="col">Metric</th><th scope="col">Original</th><th scope="col">4× shared factors</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">WikiText-2 test perplexity ↓</th><td>46.69</td><td>61.95</td></tr>
+                  <tr><th scope="row">Repeated 4-grams ↓</th><td>15.1%</td><td>31.1%</td></tr>
+                  <tr><th scope="row">IFEval strict prompt accuracy ↑</th><td>57.67%</td><td>11.65%</td></tr>
+                  <tr><th scope="row">IFEval responses that hit the cap</th><td>30 of 541</td><td>541 of 541</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>The IFEval result was the clearest sign of trouble. Both models used the same non-thinking chat template, greedy decoding, and a 1,280-token cap. Every compressed response reached that cap. The compressed model was still producing text long after many of the original responses had ended. <a href="https://github.com/google-research/google-research/tree/master/instruction_following_eval">IFEval benchmark</a>.</p>
+            <p>With shared factors, the bottleneck acts twice. It changes the vectors the model reads and constrains the vocabulary projection to a lower-rank space. Any change to the output distribution can feed back into the next generation step, including the probability of ending the response. The GPT-2 head swap makes the output path a plausible contributor. A matched Qwen3 ablation would tell me how much it contributed.</p>
+            <p>That motivated the move to untied checkpoints. Pythia-410M let me remove 38.4 million parameters at 4× input compression while keeping its output head exact. Its perplexity still rose from 37.44 to 47.26, so there’s a real cost to changing the input representation alone. OLMo 2 gave the same experiment a larger input table to work with. <a href="https://huggingface.co/EleutherAI/pythia-410m/blob/9879c9b5f8bea9051dcb0e68dff21493d67e9d4f/config.json">Pythia checkpoint configuration</a>.</p>
+          </section>
+
+          <section id="next" aria-labelledby="next-title">
+            <h2 id="next-title">What I’d try next</h2>
+            <p><strong>Isolate the effect of tying.</strong> Start from the same checkpoint, copy the original head for an input-only arm, and compare it with output-only and shared-factor arms. Match the data, update budget and decoding settings. Reporting results at matched parameter budgets as well as matched latent widths would show what the extra savings from sharing actually cost.</p>
+            <p><strong>Try continued pretraining.</strong> The frozen-backbone experiment asks how much the input table can recover on its own. Continued pretraining on a broader corpus would give the rest of the model a chance to adapt to the new vectors. I’d compare a frozen KL run with an all-weights continued-pretraining run at the same rank and token budget, then measure perplexity, PIQA, repetition and stopping behavior again.</p>
+          </section>
+        </div>
+      </article>
+    </main>
+    <footer><span>Rakshith Rao</span><a href="#top">Back to top ↑</a></footer>
+  </div>
+</body>
+</html>
